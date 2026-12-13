@@ -34,34 +34,72 @@ known limits.
 ## Architecture
 
 ```mermaid
-flowchart LR
-  subgraph gh["GitHub"]
-    Src[Pinned upstream source<br/>+ reviewed patches] --> CI[GitHub Actions]
-    CI --> Gate[Tests · Gitleaks · Trivy gate]
-    Gate --> Img[GHCR images<br/>Cosign signature + SBOM]
-    Img --> Stage[Bot commit: digests → staging overlay]
-    Stage --> PR[Reviewed PR: same digests → production]
+flowchart TB
+  subgraph GH["1 · Supply Chain & GitOps (GitHub)"]
+    Src["<b>Pinned Upstream v0.10.7</b><br/>+ reviewed security patches"]
+    CI["<b>GitHub Actions CI</b><br/>Build 11 images · Gitleaks · Trivy HIGH/CRITICAL gate"]
+    Reg["<b>GHCR Registry</b><br/>Immutable digests · Cosign OIDC keyless · CycloneDX SBOM"]
+    StageGit["<b>Staging Overlay (main)</b><br/>Bot commits digests · 22 manifest & policy tests"]
+    ProdGit["<b>Production Overlay</b><br/>Reviewed PR · same digests, no rebuild"]
+
+    Src --> CI --> Reg
+    Reg --> StageGit
+    StageGit -->|"promote"| ProdGit
   end
-  subgraph k8s["kind cluster: 3 nodes, Cilium"]
-    Argo[Argo CD]
-    Kyv[Kyverno: Enforce signatures]
-    subgraph stg["boutique-staging"]
-      S[11 services + Redis]
+
+  subgraph Cluster["2 · Kubernetes Cluster (kind: 1 control plane + 2 workers · Cilium CNI)"]
+    Argo["<b>Argo CD</b><br/>Read-only SSH deploy key"]
+    Kyv["<b>Kyverno (Enforce · 2 replicas)</b><br/>Verifies Cosign OIDC signatures<br/>+ 2 digest-pinned exceptions"]
+
+    subgraph Stg["boutique-staging"]
+      S["<b>11 services + Redis PVC</b><br/>1 replica · includes load generator<br/>Restricted PSA · non-root · read-only FS<br/>Frontend: Argo Rollouts canary"]
     end
-    subgraph prd["boutique-production"]
-      P[11 services + Redis<br/>frontend via Argo Rollouts canary]
+
+    subgraph Prod["boutique-production"]
+      P["<b>10 stateless services + Redis PVC</b><br/>2 replicas + PDBs · checksummed backup/restore<br/>Restricted PSA · non-root · read-only FS<br/>Frontend: Argo Rollouts canary<br/>(50% → 3× checkout AnalysisRun → promote / auto-abort)"]
     end
-    Obs[Prometheus · Loki · Tempo · Grafana]
+
+    Cil["<b>Cilium + Hubble</b><br/>Default-deny NetworkPolicies<br/>Per-service allow-list · Namespace isolation · Flow UI"]
+    Obs["<b>Observability & Alerting</b><br/>OTel Collector & Grafana Alloy → Prometheus · Loki · Tempo → Grafana<br/>Blackbox storefront probe · Alerts (incl. FrontendCanaryAborted)"]
+
+    Argo -->|"auto-sync"| S
+    Argo -->|"explicit sync"| P
+    Kyv -.-> S
+    Kyv -. "admits pods" .-> P
+    S -. "default-deny & flows" .- Cil
+    P -.- Cil
+    S --> Obs
+    P -->|"metrics · logs · traces"| Obs
   end
-  Stage -->|auto-sync| Argo
-  PR -->|explicit sync| Argo
-  Argo --> S
-  Argo --> P
-  Kyv -. admits .-> S
-  Kyv -. admits .-> P
-  S --> Obs
-  P --> Obs
-  IaC[OpenTofu] --> LS[LocalStack AWS lab]
+
+  subgraph IaC["3 · Standalone IaC Lab (LocalStack)"]
+    Tofu["<b>OpenTofu + Plan Guard</b><br/>Blocks deletions & replacements"]
+    LS["<b>LocalStack AWS Lab</b><br/>S3 → SQS → Lambda → DynamoDB + DLQ<br/>Idempotency & dead-letter verified"]
+    Tofu -->|"plan · guard · apply"| LS
+  end
+
+  StageGit -->|"reconciles"| Argo
+  ProdGit -->|"approved rev"| Argo
+  Reg -. "signature & digest lookup" .-> Kyv
+  Obs ~~~ IaC
+
+  classDef github fill:#eff6ff,stroke:#3b82f6,color:#1e293b
+  classDef control fill:#fef3c7,stroke:#d97706,color:#1e293b
+  classDef workload fill:#ecfdf5,stroke:#10b981,color:#1e293b
+  classDef obs fill:#f3e8ff,stroke:#9333ea,color:#1e293b
+  classDef iac fill:#f1f5f9,stroke:#64748b,color:#1e293b
+
+  class Src,CI,Reg,StageGit,ProdGit github
+  class Argo,Kyv,Cil control
+  class S,P workload
+  class Obs obs
+  class Tofu,LS iac
+
+  style GH fill:#f8fafc,stroke:#94a3b8,color:#0f172a
+  style Cluster fill:#f8fafc,stroke:#94a3b8,color:#0f172a
+  style Stg fill:#ffffff,stroke:#10b981,color:#065f46
+  style Prod fill:#ffffff,stroke:#10b981,color:#065f46
+  style IaC fill:#f8fafc,stroke:#94a3b8,color:#0f172a
 ```
 
 ### Release flow
