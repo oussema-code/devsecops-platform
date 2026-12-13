@@ -34,72 +34,48 @@ known limits.
 ## Architecture
 
 ```mermaid
-flowchart TB
-  subgraph GH["1 · Supply Chain & GitOps (GitHub)"]
-    Src["<b>Pinned Upstream v0.10.7</b><br/>+ reviewed security patches"]
-    CI["<b>GitHub Actions CI</b><br/>Build 11 images · Gitleaks · Trivy HIGH/CRITICAL gate"]
-    Reg["<b>GHCR Registry</b><br/>Immutable digests · Cosign OIDC keyless · CycloneDX SBOM"]
-    StageGit["<b>Staging Overlay (main)</b><br/>Bot commits digests · 22 manifest & policy tests"]
-    ProdGit["<b>Production Overlay</b><br/>Reviewed PR · same digests, no rebuild"]
-
-    Src --> CI --> Reg
-    Reg --> StageGit
-    StageGit -->|"promote"| ProdGit
+flowchart LR
+  subgraph iac["3 · Separate IaC Lab (LocalStack)"]
+    direction LR
+    Tofu["OpenTofu + Plan Guard<br/>Blocks delete / replace"] -->|"plan · guard · apply"| LS["LocalStack AWS<br/>S3 → SQS → Lambda → DynamoDB + DLQ"]
   end
 
-  subgraph Cluster["2 · Kubernetes Cluster (kind: 1 control plane + 2 workers · Cilium CNI)"]
-    Argo["<b>Argo CD</b><br/>Read-only SSH deploy key"]
-    Kyv["<b>Kyverno (Enforce · 2 replicas)</b><br/>Verifies Cosign OIDC signatures<br/>+ 2 digest-pinned exceptions"]
+  subgraph gh["1 · Supply Chain & GitOps (GitHub)"]
+    CI["Upstream v0.10.7 + patches<br/>GitHub Actions · 11 images<br/>Gitleaks · Trivy HIGH/CRIT"]
+    Reg["GHCR Registry<br/>Immutable digests<br/>Cosign OIDC · SBOM"]
+    StgGit["Staging overlay (main)<br/>Bot commit · 22 tests"]
+    PrdGit["Production overlay<br/>Reviewed PR from staging<br/>No rebuild"]
 
-    subgraph Stg["boutique-staging"]
-      S["<b>11 services + Redis PVC</b><br/>1 replica · includes load generator<br/>Restricted PSA · non-root · read-only FS<br/>Frontend: Argo Rollouts canary"]
+    CI --> Reg
+    Reg --> StgGit
+    Reg -->|"same digests"| PrdGit
+  end
+
+  subgraph k8s["2 · kind Cluster (1 CP + 2 Workers · Cilium default-deny + Hubble)"]
+    Argo["Argo CD<br/>Read-only SSH key"]
+    Kyv["Kyverno (Enforce · 2x)<br/>Cosign OIDC policy<br/>+ 2 pinned exceptions"]
+
+    subgraph stg["boutique-staging"]
+      S["11 services + Redis PVC<br/>1 replica · loadgen<br/>Restricted PSA · non-root<br/>Frontend: Rollouts canary"]
     end
 
-    subgraph Prod["boutique-production"]
-      P["<b>10 stateless services + Redis PVC</b><br/>2 replicas + PDBs · checksummed backup/restore<br/>Restricted PSA · non-root · read-only FS<br/>Frontend: Argo Rollouts canary<br/>(50% → 3× checkout AnalysisRun → promote / auto-abort)"]
+    subgraph prd["boutique-production"]
+      P["10 stateless (2x + PDBs)<br/>Redis PVC (backup/restore)<br/>Restricted PSA · non-root<br/>Frontend: Rollouts canary<br/>50% → 3× checkout → auto-abort"]
     end
 
-    Cil["<b>Cilium + Hubble</b><br/>Default-deny NetworkPolicies<br/>Per-service allow-list · Namespace isolation · Flow UI"]
-    Obs["<b>Observability & Alerting</b><br/>OTel Collector & Grafana Alloy → Prometheus · Loki · Tempo → Grafana<br/>Blackbox storefront probe · Alerts (incl. FrontendCanaryAborted)"]
+    Obs["Observability & Alerts<br/>OTel · Alloy → Prom · Loki · Tempo<br/>Grafana · Blackbox · Canary alerts"]
 
     Argo -->|"auto-sync"| S
     Argo -->|"explicit sync"| P
-    Kyv -.-> S
-    Kyv -. "admits pods" .-> P
-    S -. "default-deny & flows" .- Cil
-    P -.- Cil
+    Kyv -.->|"admits"| S
+    Kyv -.->|"admits"| P
     S --> Obs
-    P -->|"metrics · logs · traces"| Obs
+    P --> Obs
   end
 
-  subgraph IaC["3 · Standalone IaC Lab (LocalStack)"]
-    Tofu["<b>OpenTofu + Plan Guard</b><br/>Blocks deletions & replacements"]
-    LS["<b>LocalStack AWS Lab</b><br/>S3 → SQS → Lambda → DynamoDB + DLQ<br/>Idempotency & dead-letter verified"]
-    Tofu -->|"plan · guard · apply"| LS
-  end
-
-  StageGit -->|"reconciles"| Argo
-  ProdGit -->|"approved rev"| Argo
-  Reg -. "signature & digest lookup" .-> Kyv
-  Obs ~~~ IaC
-
-  classDef github fill:#eff6ff,stroke:#3b82f6,color:#1e293b
-  classDef control fill:#fef3c7,stroke:#d97706,color:#1e293b
-  classDef workload fill:#ecfdf5,stroke:#10b981,color:#1e293b
-  classDef obs fill:#f3e8ff,stroke:#9333ea,color:#1e293b
-  classDef iac fill:#f1f5f9,stroke:#64748b,color:#1e293b
-
-  class Src,CI,Reg,StageGit,ProdGit github
-  class Argo,Kyv,Cil control
-  class S,P workload
-  class Obs obs
-  class Tofu,LS iac
-
-  style GH fill:#f8fafc,stroke:#94a3b8,color:#0f172a
-  style Cluster fill:#f8fafc,stroke:#94a3b8,color:#0f172a
-  style Stg fill:#ffffff,stroke:#10b981,color:#065f46
-  style Prod fill:#ffffff,stroke:#10b981,color:#065f46
-  style IaC fill:#f8fafc,stroke:#94a3b8,color:#0f172a
+  StgGit --> Argo
+  PrdGit --> Argo
+  Reg -.->|"signature verify"| Kyv
 ```
 
 ### Release flow
